@@ -82,7 +82,7 @@ docker version && docker compose version && node -v && npm -v
 ## Cara menjalankan
 
 ```bash
-git clone <url-repo-anda> siakad-terdistribusi
+git clone https://github.com/Diiaa4/SIAKAD.git siakad-terdistribusi
 cd siakad-terdistribusi
 npm install                 # hanya untuk autocannon lokal (opsional, npx juga bisa)
 
