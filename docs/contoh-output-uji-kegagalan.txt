@@ -1,0 +1,146 @@
+
+=== 0. Reset data & cek routing ===
+POST /admin/reseed?confirm=yes 
+{"ok":true,"shard_count":3}
+  -> HTTP 200, 0.341614s
+# Dengan 3 shard (id % 3): mhs 7,10,13,16 -> shard2 | mhs 9,12,15 -> shard1
+# kelas 121,124 -> shard2 | 122,125 -> shard3 | 123,126 -> shard1 | kelas 121 kuota 1
+GET /health 
+{"shard_count":3,"up":3,"shards":[{"shard":"shard1","host":"127.0.0.1:5433","status":"UP","latency_ms":1,"rows":{"mahasiswa":1000,"kelas":42,"krs":7844,"matakuliah":42,"prepared_xacts":0}},{"shard":"shard2","host":"127.0.0.1:5434","status":"UP","latency_ms":3,"rows":{"mahasiswa":1000,"kelas":42,"krs":7820,"matakuliah":42,"prepared_xacts":0}},{"shard":"shard3","host":"127.0.0.1:5435","status":"UP","latency_ms":2,"rows":{"mahasiswa":1000,"kelas":42,"krs":7829,"matakuliah":42,"prepared_xacts":0}}]}
+  -> HTTP 200, 0.003705s
+
+=== A1. KRS lintas shard -> 2PC (mhs 7 @shard2, kelas 123 @shard1) ===
+POST /krs {"mahasiswa_id":7,"kelas_id":123}
+{"txid":"mxrgd0bg26f44a","protocol":"2PC","state":"COMMITTED","shards":["shard1","shard2"],"result":{"krs_id":7821,"mahasiswa_id":7,"kelas_id":123,"kelas_terisi":"1/40","total_sks":13},"routing":{"mahasiswa":"shard2","kelas":"shard1","lintas_shard":true}}
+  -> HTTP 201, 0.005853s
+  kelas 123: terisi 1/40
+
+=== A2. KRS satu shard -> 1PC lokal (mhs 9 @shard1, kelas 126 @shard1) ===
+POST /krs {"mahasiswa_id":9,"kelas_id":126}
+{"protocol":"1PC (transaksi lokal satu shard)","state":"COMMITTED","shards":["shard1"],"result":{"krs_id":7845,"mahasiswa_id":9,"kelas_id":126,"kelas_terisi":"1/40","total_sks":11},"routing":{"mahasiswa":"shard1","kelas":"shard1","lintas_shard":false}}
+  -> HTTP 201, 0.003147s
+
+=== A3. Kelas penuh -> abort, kedua shard di-rollback ===
+POST /krs {"mahasiswa_id":12,"kelas_id":121}
+{"txid":"mxrgd0cma5a7f9","protocol":"2PC","state":"COMMITTED","shards":["shard2","shard1"],"result":{"krs_id":7846,"mahasiswa_id":12,"kelas_id":121,"kelas_terisi":"1/1","total_sks":12},"routing":{"mahasiswa":"shard1","kelas":"shard2","lintas_shard":true}}
+  -> HTTP 201, 0.004566s
+POST /krs {"mahasiswa_id":15,"kelas_id":121}
+{"error":"Kelas penuh (1/1)","txid":"mxrgd0d01bb35c","protocol":"2PC","state":"ABORTED","rollback_pending":false}
+  -> HTTP 409, 0.011163s
+  kelas 121: terisi 1/1
+  mahasiswa 15 punya KRS kelas 121: TIDAK
+
+=== B1. Peserta vote NO saat PREPARE -> global ABORT ===
+POST /krs?simulate=fail_prepare {"mahasiswa_id":10,"kelas_id":125}
+{"error":"Simulasi: shard2 memberi vote NO pada fase PREPARE","txid":"mxrgd0eq82d2e6","protocol":"2PC","state":"ABORTED","rollback_pending":false}
+  -> HTTP 500, 0.008557s
+  kelas 125: terisi 0/40
+  mahasiswa 10 punya KRS kelas 125: TIDAK
+
+=== B2. Koordinator crash SEBELUM keputusan (in-doubt) -> recovery ROLLBACK ===
+POST /krs?simulate=crash_after_prepare {"mahasiswa_id":10,"kelas_id":125}
+{"txid":"mxrgd0gnae6604","protocol":"2PC","state":"IN_DOUBT","shards":["shard3","shard2"],"note":"Simulasi koordinator crash SEBELUM keputusan dicatat. Recovery akan ROLLBACK (presumed abort).","routing":{"mahasiswa":"shard2","kelas":"shard3","lintas_shard":true}}
+  -> HTTP 202, 0.004015s
+GET /admin/2pc?n=3 
+{"prepared_transactions":[{"shard":"shard1","prepared":[]},{"shard":"shard2","prepared":[{"gid":"siakad_mxrgd0gnae6604_1","prepared":"2026-12-17T11:04:54.938Z"}]},{"shard":"shard3","prepared":[{"gid":"siakad_mxrgd0gnae6604_2","prepared":"2026-12-17T11:04:54.938Z"}]}],"log_tail":[{"ts":"2026-12-17T11:04:54.869Z","txid":"mxrgd0eq82d2e6","state":"ABORT","reason":"Simulasi: shard2 memberi vote NO pada fase PREPARE"},{"ts":"2026-12-17T11:04:54.874Z","txid":"mxrgd0eq82d2e6","state":"ABORTED"},{"ts":"2026-12-17T11:04:54.936Z","txid":"mxrgd0gnae6604","name":"ambil_krs","state":"BEGIN","shards":["shard
+  -> HTTP 200, 0.002303s
+# Transaksi lain pada baris kelas yang sama terblokir oleh lock milik transaksi in-doubt (sifat blocking 2PC):
+POST /krs {"mahasiswa_id":13,"kelas_id":125}
+{"error":"Query timeout pada shard3 (kemungkinan menunggu lock milik transaksi in-doubt)","shard":"shard3","txid":"mxrgd0h4902a8e","protocol":"2PC","state":"ABORTED","rollback_pending":false}
+  -> HTTP 504, 5.005206s
+POST /admin/2pc/recover?force=true 
+{"recovered":[{"shard":"shard2","gid":"siakad_mxrgd0gnae6604_1","action":"ROLLBACK PREPARED","reason":"tidak ada keputusan COMMIT di log (presumed abort)"},{"shard":"shard3","gid":"siakad_mxrgd0gnae6604_2","action":"ROLLBACK PREPARED","reason":"tidak ada keputusan COMMIT di log (presumed abort)"}]}
+  -> HTTP 200, 0.003966s
+  kelas 125: terisi 0/40
+  mahasiswa 10 punya KRS kelas 125: TIDAK
+
+=== B3. Koordinator crash SETELAH keputusan COMMIT -> recovery COMMIT ===
+POST /krs?simulate=crash_after_decision {"mahasiswa_id":10,"kelas_id":125}
+{"txid":"mxrgd4dw226580","protocol":"2PC","state":"IN_DOUBT","shards":["shard3","shard2"],"result":{"krs_id":7824,"mahasiswa_id":10,"kelas_id":125,"kelas_terisi":"1/40","total_sks":11},"note":"Simulasi koordinator crash SETELAH keputusan COMMIT dicatat. Recovery akan COMMIT PREPARED.","routing":{"mahasiswa":"shard2","kelas":"shard3","lintas_shard":true}}
+  -> HTTP 202, 0.003692s
+  kelas 125: terisi 0/40
+POST /admin/2pc/recover?force=true 
+{"recovered":[{"shard":"shard2","gid":"siakad_mxrgd4dw226580_1","action":"COMMIT PREPARED","reason":"log berisi keputusan COMMIT"},{"shard":"shard3","gid":"siakad_mxrgd4dw226580_2","action":"COMMIT PREPARED","reason":"log berisi keputusan COMMIT"}]}
+  -> HTTP 200, 0.003386s
+  kelas 125: terisi 1/40
+  mahasiswa 10 punya KRS kelas 125: YA
+
+=== B4. Proses koordinator benar-benar mati setelah keputusan (container restart otomatis) ===
+POST /krs?simulate=exit_after_decision {"mahasiswa_id":13,"kelas_id":122}
+
+  -> HTTP 000, 0.011424s
+# menunggu aplikasi hidup kembali; recovery saat startup menyelesaikan transaksi...
+  kelas 122: terisi 1/40
+  mahasiswa 13 punya KRS kelas 122: YA
+
+=== B5. Shard2 mati di FASE 2 (setelah keputusan COMMIT) -> COMMIT_PENDING -> selesai saat shard hidup ===
+# mematikan shard2: /tmp/stop2.sh
+{"txid":"mxrgd6tvc54493","protocol":"2PC","state":"COMMIT_PENDING","shards":["shard3","shard2"],"pending":["shard2"],"result":{"krs_id":7826,"mahasiswa_id":16,"kelas_id":125,"kelas_terisi":"2/40","total_sks":9},"note":"Keputusan COMMIT sudah final; shard yang belum menerima COMMIT PREPARED akan diselesaikan otomatis oleh recovery.","routing":{"mahasiswa":"shard2","kelas":"shard3","lintas_shard":true}}
+
+# menyalakan shard2: /tmp/start2.sh
+# menunggu recovery berkala (interval 10 s)...
+GET /admin/2pc?n=4 
+{"prepared_transactions":[{"shard":"shard1","prepared":[]},{"shard":"shard2","prepared":[]},{"shard":"shard3","prepared":[]}],"log_tail":[{"ts":"2026-12-17T11:05:03.187Z","txid":"mxrgd6tvc54493","name":"ambil_krs","state":"BEGIN","shards":["shard3","shard2"]},{"ts":"2026-12-17T11:05:03.191Z","txid":"mxrgd6tvc54493","state":"COMMIT"},{"ts":"2026-12-17T11:05:07.194Z","txid":"mxrgd6tvc54493","state":"COMMIT_PENDING","pending":["shard2"]},{"ts":"2026-12-17T11:05:11.241Z","txid":"mxrgd6tvc54493","state":"RECOVERED_COMMIT","shard":"shard2"}]}
+  -> HTTP 200, 0.004110s
+  mahasiswa 16 punya KRS kelas 125: YA
+  kelas 125: terisi 2/40
+
+=== C. Kegagalan node: shard2 dimatikan ===
+GET /health 
+{"shard_count":3,"up":2,"shards":[{"shard":"shard1","host":"127.0.0.1:5433","status":"UP","latency_ms":3,"rows":{"mahasiswa":1000,"kelas":42,"krs":7846,"matakuliah":42,"prepared_xacts":0}},{"shard":"shard2","host":"127.0.0.1:5434","status":"DOWN","error":"connect ECONNREFUSED 127.0.0.1:5434"},{"shard":"shard3","host":"127.0.0.1:5435","status":"UP","latency_ms":2,"rows":{"mahasiswa":1000,"kelas":42,"krs":7829,"matakuliah":42,"prepared_xacts":0}}]}
+  -> HTTP 207, 0.003868s
+# C1 single-shard, kunci di shard2 -> tidak tersedia (CP)
+GET /customers/7 
+{"error":"shard2 tidak tersedia (connect ECONNREFUSED 127.0.0.1:5434)","shard":"shard2"}
+  -> HTTP 503, 0.001812s
+# C2 single-shard, kunci di shard lain -> tetap jalan
+GET /customers/6 
+{"meta":{"strategy":"single-shard","shard":"shard1"},"data":{"id":6,"nim":"243051020001","nama":"Agus Syahputra","email":"agus.syahputra6@student.ummi.ac.id","angkatan":2024,"ipk":3.28,"status":"aktif","prodi_id":2,"prodi":"Sistem Informasi"}}
+  -> HTTP 200, 0.001475s
+# C3 scatter-gather daftar -> hasil parsial + daftar shard gagal (AP)
+GET /customers?limit=5 
+{"meta":{"strategy":"scatter-gather","shards_queried":3,"shards_failed":["shard2"],"partial":true,"limit":5,"offset":0},"data":[{"id":2,"nim":"253051020001","nama":"Nur Suryana","email":"nur.suryana2@student.ummi.ac.id","angkatan":2025,"ipk":2.63,"status":"aktif","prodi_id":2,"prodi":"Sistem Informasi"},{"id":3,"nim":"243051030001","nama":"Dimas Puspita","email":"dimas.puspita3@student.ummi.ac.id","angkatan":2024,"ipk":2.5,"status":"cuti","prodi_id":3,"prodi":"Teknik Elektro"},{"id":5,"nim":"253051040001","nama":"Nabila Anggraini","email":"nabila.anggraini5@student.ummi.ac.id","angkatan":2025,
+  -> HTTP 200, 0.001953s
+# C4 tabel replika -> failover ke replika lain (AP)
+GET /products 
+{"meta":{"strategy":"replicated-read","served_by":"shard1","failovers":0},"data":[{"id":1,"kode":"TI001","nama":"Algoritma dan Pemrograman","sks":3,"semester":1,"prodi_id":1,"prodi":"Teknik Informatika"},{"id":2,"kode":"TI002","nama":"Struktur Data","sks":3,"semester":2,"prodi_id":1,"prodi":"Teknik Informatika"},{"id":3,"kode":"TI003","nama":"Basis Data","sks":3,"semester":3,"prodi_id":1,"prodi":"Teknik Informatika"},{"id":4,"kode":"TI004","nama":"Jaringan Komputer","sks":3,"semester":4,"prodi_id":1,"prodi":"Teknik Informatika"},{"id":5,"kode":"TI005","nama":"Sistem Operasi","sks":4,"semester"
+  -> HTTP 200, 0.001312s
+GET /products 
+{"meta":{"strategy":"replicated-read","served_by":"shard3","failovers":1},"data":[{"id":1,"kode":"TI001","nama":"Algoritma dan Pemrograman","sks":3,"semester":1,"prodi_id":1,"prodi":"Teknik Informatika"},{"id":2,"kode":"TI002","nama":"Struktur Data","sks":3,"semester":2,"prodi_id":1,"prodi":"Teknik Informatika"},{"id":3,"kode":"TI003","nama":"Basis Data","sks":3,"semester":3,"prodi_id":1,"prodi":"Teknik Informatika"},{"id":4,"kode":"TI004","nama":"Jaringan Komputer","sks":3,"semester":4,"prodi_id":1,"prodi":"Teknik Informatika"},{"id":5,"kode":"TI005","nama":"Sistem Operasi","sks":4,"semester"
+  -> HTTP 200, 0.001166s
+# C5 agregasi lintas shard default strict -> 503; ?partial=true -> parsial
+GET /stats/prodi 
+{"error":"shard2 tidak tersedia (circuit breaker terbuka)","shard":"shard2"}
+  -> HTTP 503, 0.002598s
+GET /stats/prodi?partial=true 
+{"meta":{"strategy":"scatter-gather + merge agregat","shards_failed":["shard2"],"partial":true},"total_mahasiswa":2000,"data":[{"prodi_id":1,"prodi":"Teknik Informatika","jumlah":380,"aktif":360,"min_ipk":0.69,"max_ipk":4,"per_shard":{"shard1":179,"shard3":201},"rata_ipk":3},{"prodi_id":2,"prodi":"Sistem Informasi","jumlah":410,"aktif":389,"min_ipk":1.11,"max_ipk":3.91,"per_shard":{"shard1":202,"shard3":208},"rata_ipk":2.95},{"prodi_id":3,"prodi":"Teknik Elektro","jumlah":375,"aktif":363,"min_ipk":1.46,"max_ipk":4,"per_shard":{"shard1":186,"shard3":189},"rata_ipk":2.99},{"prodi_id":4,"prodi":"
+  -> HTTP 200, 0.001595s
+# C6 2PC yang melibatkan shard2 -> ditolak/abort (CP)
+POST /krs {"mahasiswa_id":7,"kelas_id":126}
+{"error":"shard2 tidak tersedia (circuit breaker terbuka)","shard":"shard2","txid":"mxrgdpmla4e3e7","protocol":"2PC","state":"ABORTED","rollback_pending":false}
+  -> HTTP 503, 0.002129s
+# C7 2PC antar shard yang hidup -> tetap jalan
+POST /krs {"mahasiswa_id":15,"kelas_id":122}
+{"txid":"mxrgdpmq44e24f","protocol":"2PC","state":"COMMITTED","shards":["shard3","shard1"],"result":{"krs_id":7847,"mahasiswa_id":15,"kelas_id":122,"kelas_terisi":"2/40","total_sks":10},"routing":{"mahasiswa":"shard1","kelas":"shard3","lintas_shard":true}}
+  -> HTTP 201, 0.004133s
+# C8 tulis tabel replika (write-all) -> ditolak (CP)
+POST /matakuliah {"kode":"TI901","nama":"Cloud Computing","sks":3,"semester":7,"prodi_id":1}
+{"error":"shard2 tidak tersedia (circuit breaker terbuka)","shard":"shard2","txid":"mxrgdpmza5888c","protocol":"2PC","state":"ABORTED","rollback_pending":false}
+  -> HTTP 503, 0.001623s
+# C9 insert mahasiswa baru -> diarahkan ke shard yang hidup
+POST /mahasiswa {"nim":"263051019999","nama":"Mahasiswa Baru","email":"baru@student.ummi.ac.id","prodi_id":1,"angkatan":2026}
+{"meta":{"shard":"shard1","routing_check":true},"data":{"id":3003,"nim":"263051019999","nama":"Mahasiswa Baru","email":"baru@student.ummi.ac.id","prodi_id":1,"angkatan":2026,"ipk":0,"status":"aktif"}}
+  -> HTTP 201, 0.001431s
+
+=== D. Shard2 dinyalakan kembali ===
+GET /health 
+{"shard_count":3,"up":3,"shards":[{"shard":"shard1","host":"127.0.0.1:5433","status":"UP","latency_ms":2,"rows":{"mahasiswa":1001,"kelas":42,"krs":7847,"matakuliah":42,"prepared_xacts":0}},{"shard":"shard2","host":"127.0.0.1:5434","status":"UP","latency_ms":4,"rows":{"mahasiswa":1000,"kelas":42,"krs":7824,"matakuliah":42,"prepared_xacts":0}},{"shard":"shard3","host":"127.0.0.1:5435","status":"UP","latency_ms":2,"rows":{"mahasiswa":1000,"kelas":42,"krs":7829,"matakuliah":42,"prepared_xacts":0}}]}
+  -> HTTP 200, 0.005007s
+GET /customers/7 
+{"meta":{"strategy":"single-shard","shard":"shard2"},"data":{"id":7,"nim":"253051040002","nama":"Annisa Wibowo","email":"annisa.wibowo7@student.ummi.ac.id","angkatan":2025,"ipk":3.42,"status":"aktif","prodi_id":4,"prodi":"Teknik Sipil"}}
+  -> HTTP 200, 0.002350s
+POST /matakuliah {"kode":"TI901","nama":"Cloud Computing","sks":3,"semester":7,"prodi_id":1}
+{"txid":"mxrgdtlwb3ff55","protocol":"2PC","state":"COMMITTED","shards":["shard1","shard2","shard3"],"result":{"id":43,"kode":"TI901","nama":"Cloud Computing","sks":3,"semester":7,"prodi_id":1}}
+  -> HTTP 201, 0.005952s
+
+Selesai. Log tersimpan di results/uji-kegagalan-20261217-180454.log

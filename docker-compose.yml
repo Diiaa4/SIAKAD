@@ -1,0 +1,65 @@
+# SIAKAD Terdistribusi - 3 shard PostgreSQL + 1 aplikasi Node.js
+#
+# Pilih konfigurasi shard dengan --env-file:
+#   docker compose --env-file .env.1shard up -d --build   # 1 shard
+#   docker compose --env-file .env.2shard up -d --build   # 2 shard
+#   docker compose --env-file .env.3shard up -d --build   # 3 shard (default .env)
+#
+# COMPOSE_PROFILES di file env menentukan container shard mana yang dinyalakan.
+
+x-shard: &shard
+  image: postgres:16-alpine
+  environment:
+    POSTGRES_USER: siakad
+    POSTGRES_PASSWORD: siakad
+    POSTGRES_DB: siakad
+  # max_prepared_transactions > 0 wajib untuk PREPARE TRANSACTION (2PC)
+  command: ["postgres", "-c", "max_prepared_transactions=100", "-c", "max_connections=200", "-c", "shared_buffers=128MB"]
+  healthcheck:
+    test: ["CMD-SHELL", "pg_isready -U siakad -d siakad"]
+    interval: 3s
+    timeout: 3s
+    retries: 20
+  restart: unless-stopped
+
+services:
+  shard1:
+    <<: *shard
+    container_name: siakad-shard1
+    ports: ["5433:5432"]
+    volumes: [shard1-data:/var/lib/postgresql/data]
+
+  shard2:
+    <<: *shard
+    container_name: siakad-shard2
+    profiles: ["two", "three"]
+    ports: ["5434:5432"]
+    volumes: [shard2-data:/var/lib/postgresql/data]
+
+  shard3:
+    <<: *shard
+    container_name: siakad-shard3
+    profiles: ["three"]
+    ports: ["5435:5432"]
+    volumes: [shard3-data:/var/lib/postgresql/data]
+
+  app:
+    build: .
+    container_name: siakad-app
+    ports: ["3000:3000"]
+    environment:
+      SHARD_URLS: ${SHARD_URLS}
+      SEED_MAHASISWA: ${SEED_MAHASISWA:-3000}
+      POOL_MAX: ${POOL_MAX:-10}
+      TWOPC_LOG: /app/data/2pc-log.jsonl
+    volumes: [twopc-log:/app/data]   # log koordinator 2PC harus selamat dari restart
+    depends_on:
+      shard1:
+        condition: service_healthy
+    restart: unless-stopped          # dipakai pada uji "koordinator crash"
+
+volumes:
+  shard1-data:
+  shard2-data:
+  shard3-data:
+  twopc-log:

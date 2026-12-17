@@ -1,0 +1,20 @@
+{
+  "name": "siakad-terdistribusi",
+  "version": "1.0.0",
+  "description": "Sistem Informasi Akademik berbasis database terdistribusi (sharding PostgreSQL + 2PC)",
+  "main": "src/server.js",
+  "scripts": {
+    "start": "node src/server.js",
+    "seed": "node src/seed.js --force",
+    "bench": "bash scripts/benchmark.sh",
+    "uji-kegagalan": "bash scripts/uji-kegagalan.sh"
+  },
+  "license": "MIT",
+  "dependencies": {
+    "express": "^4.21.2",
+    "pg": "^8.13.1"
+  },
+  "devDependencies": {
+    "autocannon": "^8.0.0"
+  }
+}
