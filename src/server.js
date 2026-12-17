@@ -2,6 +2,7 @@
 // Endpoint /customers dan /products adalah alias dari /mahasiswa dan
 // /matakuliah agar perintah benchmark pada soal bisa dipakai apa adanya.
 
+const path = require('path');
 const express = require('express');
 const cfg = require('./config');
 const db = require('./shards');
@@ -14,6 +15,8 @@ const app = express();
 app.use(express.json());
 app.set('etag', false);
 app.disable('x-powered-by');
+// Tampilan web (HTML/CSS/JS statis) disajikan dari folder public/ di alamat '/'.
+app.use(express.static(path.join(__dirname, '..', 'public')));
 
 const tpc = new TwoPC(db, cfg.twopcLog);
 const ah = (fn) => (req, res, next) => Promise.resolve(fn(req, res, next)).catch(next);
@@ -33,7 +36,7 @@ function optInt(v, def = null) {
 const failedNames = (failed) => failed.map((f) => f.name);
 
 // ---------------------------------------------------------------- info
-app.get('/', (req, res) => {
+app.get('/api/info', (req, res) => {
   res.json({
     app: 'SIAKAD Terdistribusi',
     shard_count: db.N,
@@ -92,7 +95,7 @@ app.get(['/mahasiswa', '/customers'], ah(async (req, res) => {
     [prodi, angkatan, offset + limit],
     { partial }
   );
-  const data = results.flatMap((r) => r.rows).sort((a, b) => a.id - b.id).slice(offset, offset + limit);
+  const data = results.flatMap((r) => r.rows.map((x) => ({ ...x, shard: r.name }))).sort((a, b) => a.id - b.id).slice(offset, offset + limit);
   if (failed.length) res.set('X-Partial-Result', 'true');
   res.json({
     meta: { strategy: 'scatter-gather', shards_queried: db.N, shards_failed: failedNames(failed), partial: failed.length > 0, limit, offset },

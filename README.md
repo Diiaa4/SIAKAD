@@ -40,6 +40,7 @@ Penjelasan lengkap ada di [`docs/ARSITEKTUR.md`](docs/ARSITEKTUR.md).
 ├── docker-compose.yml        # 3 shard PostgreSQL + app (profil untuk 1/2/3 shard)
 ├── .env, .env.1shard, .env.2shard, .env.3shard
 ├── Dockerfile
+├── public/                 # tampilan web: index.html, style.css, app.js
 ├── src/
 │   ├── server.js             # endpoint REST
 │   ├── shards.js             # routing, scatter-gather, failover replika, circuit breaker
@@ -95,14 +96,32 @@ docker compose logs -f app
 Saat pertama kali start, aplikasi membuat skema di tiap shard dan mengisi
 data contoh (3.000 mahasiswa, ±23.500 KRS, 126 kelas, 42 mata kuliah).
 
-Cek:
+### Membuka aplikasi web
+
+Buka **http://localhost:3000** di browser Windows (Chrome/Edge/Firefox). Port
+3000 dari WSL otomatis bisa diakses dari Windows.
+
+| Menu | Isi | Konsep yang diperlihatkan |
+|---|---|---|
+| Dashboard | status tiap shard, jumlah data per shard, mahasiswa per prodi, sebaran nilai, top IPK | agregasi lintas shard, health check |
+| Mahasiswa | daftar + filter prodi/angkatan, cari ID, detail profil & transkrip, tambah mahasiswa | scatter-gather, query satu shard, co-location |
+| Kelas | kuota & terisi tiap kelas, tombol **Ambil** | scatter-gather |
+| Mata Kuliah | katalog + form tambah | baca replika + failover, write-all 2PC |
+| Ambil / Drop KRS | form transaksi + pilihan simulasi kegagalan, visual tahap 2PC | 2PC / 1PC, penanganan kegagalan |
+| Monitor 2PC | transaksi in-doubt per shard, log koordinator, tombol recovery | recovery 2PC |
+
+Saat sebuah shard dimatikan (`docker compose stop shard2`), tampilan menunjukkan
+shard yang DOWN, hasil parsial diberi label kuning, dan data yang tidak tersedia
+menampilkan pesan 503 — cocok untuk demo uji kegagalan.
+
+![Dashboard](docs/tampilan-dashboard.png)
+
+Cek via terminal (opsional):
 
 ```bash
 curl -s localhost:3000/health
 curl -s localhost:3000/customers/7
 ```
-
-Aplikasi juga bisa dibuka dari browser Windows di `http://localhost:3000`.
 
 ### Ganti konfigurasi jumlah shard
 
@@ -129,6 +148,8 @@ docker compose --env-file .env.3shard down -v     # hapus data juga
 
 | Method | Path | Pola | Keterangan |
 |---|---|---|---|
+| GET | `/` | — | tampilan web (HTML) |
+| GET | `/api/info` | — | info aplikasi & daftar endpoint (JSON) |
 | GET | `/health` | semua shard | status UP/DOWN, jumlah baris, transaksi prepared per shard |
 | GET | `/mahasiswa/:id` · alias `/customers/:id` | **single-shard** | profil mahasiswa + nama prodi (JOIN lokal dengan tabel replika) |
 | GET | `/mahasiswa` · alias `/customers` | **scatter-gather** | `?limit=20&offset=0&prodi_id=&angkatan=&partial=true` |

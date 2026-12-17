@@ -1,0 +1,218 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>SIAKAD Terdistribusi</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 32 32%22%3E%3Crect width=%2232%22 height=%2232%22 rx=%227%22 fill=%22%232b5f97%22/%3E%3Ctext x=%2216%22 y=%2223%22 font-size=%2218%22 text-anchor=%22middle%22 fill=%22white%22 font-family=%22Arial%22 font-weight=%22bold%22%3ES%3C/text%3E%3C/svg%3E" />
+  <link rel="stylesheet" href="/style.css" />
+</head>
+<body>
+  <aside class="sidebar">
+    <div class="brand">
+      <div class="logo">S</div>
+      <div>
+        <div class="brand-title">SIAKAD</div>
+        <div class="brand-sub">Terdistribusi</div>
+      </div>
+    </div>
+    <nav id="nav">
+      <a href="#dashboard" data-page="dashboard">Dashboard</a>
+      <a href="#mahasiswa" data-page="mahasiswa">Mahasiswa</a>
+      <a href="#kelas" data-page="kelas">Kelas</a>
+      <a href="#matakuliah" data-page="matakuliah">Mata Kuliah</a>
+      <a href="#krs" data-page="krs">Ambil / Drop KRS</a>
+      <a href="#monitor" data-page="monitor">Monitor 2PC</a>
+    </nav>
+    <div class="sidebar-foot">
+      <div class="muted small">Fragmentasi: <code>id % N</code></div>
+      <div class="muted small" id="shard-count">— shard</div>
+    </div>
+  </aside>
+
+  <main>
+    <header class="topbar">
+      <h1 id="page-title">Dashboard</h1>
+      <div class="shard-pills" id="shard-pills"></div>
+    </header>
+
+    <!-- ===================== DASHBOARD ===================== -->
+    <section class="page" id="page-dashboard">
+      <div class="grid shards" id="shard-cards"></div>
+
+      <div class="grid two">
+        <div class="card">
+          <div class="card-head">
+            <h2>Mahasiswa per Prodi</h2>
+            <span class="badge" id="prodi-meta">agregasi lintas shard</span>
+          </div>
+          <p class="muted small">COUNT dan SUM(IPK) dihitung di tiap shard, lalu digabung: rata-rata = ΣSUM / ΣCOUNT.</p>
+          <table class="table">
+            <thead><tr><th>Prodi</th><th class="num">Jumlah</th><th class="num">Aktif</th><th class="num">Rata IPK</th><th>Sebaran per shard</th></tr></thead>
+            <tbody id="prodi-body"></tbody>
+            <tfoot><tr><th>Total</th><th class="num" id="prodi-total">–</th><th colspan="3"></th></tr></tfoot>
+          </table>
+        </div>
+        <div class="card">
+          <div class="card-head">
+            <h2>Sebaran Nilai</h2>
+            <span class="badge">scatter-gather + SUM</span>
+          </div>
+          <div id="nilai-chart" class="bars"></div>
+          <div class="card-head mt">
+            <h2>Top 5 IPK</h2>
+            <span class="badge">top-N lintas shard</span>
+          </div>
+          <ol id="top-ipk" class="toplist"></ol>
+        </div>
+      </div>
+    </section>
+
+    <!-- ===================== MAHASISWA ===================== -->
+    <section class="page" id="page-mahasiswa" hidden>
+      <div class="card">
+        <div class="toolbar">
+          <form id="cari-form" class="inline">
+            <input type="number" id="cari-id" min="1" placeholder="Cari ID mahasiswa (mis. 7)" required />
+            <button class="btn">Cari</button>
+          </form>
+          <div class="inline">
+            <select id="f-prodi"><option value="">Semua prodi</option></select>
+            <select id="f-angkatan"><option value="">Semua angkatan</option></select>
+            <button class="btn ghost" id="btn-tambah-mhs">+ Mahasiswa baru</button>
+          </div>
+        </div>
+        <div class="meta-line" id="mhs-meta"></div>
+        <table class="table hover">
+          <thead><tr><th>ID</th><th>NIM</th><th>Nama</th><th>Prodi</th><th class="num">Angkatan</th><th class="num">IPK</th><th>Status</th><th>Shard</th></tr></thead>
+          <tbody id="mhs-body"></tbody>
+        </table>
+        <div class="pager">
+          <button class="btn ghost" id="prev">‹ Sebelumnya</button>
+          <span id="page-info" class="muted"></span>
+          <button class="btn ghost" id="next">Berikutnya ›</button>
+        </div>
+      </div>
+    </section>
+
+    <!-- ===================== KELAS ===================== -->
+    <section class="page" id="page-kelas" hidden>
+      <div class="card">
+        <div class="toolbar">
+          <input type="search" id="kelas-cari" placeholder="Filter mata kuliah / dosen…" />
+          <span class="meta-line" id="kelas-meta"></span>
+        </div>
+        <table class="table hover">
+          <thead><tr><th>ID</th><th>Mata Kuliah</th><th>Kelas</th><th class="num">SKS</th><th>Dosen</th><th>Terisi</th><th>Shard</th><th></th></tr></thead>
+          <tbody id="kelas-body"></tbody>
+        </table>
+      </div>
+    </section>
+
+    <!-- ===================== MATA KULIAH ===================== -->
+    <section class="page" id="page-matakuliah" hidden>
+      <div class="grid two wide-left">
+        <div class="card">
+          <div class="card-head">
+            <h2>Katalog Mata Kuliah</h2>
+            <span class="badge" id="mk-meta">tabel tereplikasi</span>
+          </div>
+          <table class="table">
+            <thead><tr><th>ID</th><th>Kode</th><th>Nama</th><th class="num">SKS</th><th class="num">Smt</th><th>Prodi</th></tr></thead>
+            <tbody id="mk-body"></tbody>
+          </table>
+        </div>
+        <div class="card">
+          <h2>Tambah Mata Kuliah</h2>
+          <p class="muted small">Ditulis ke <b>semua shard</b> sekaligus dengan 2PC (write-all). Gagal bila ada shard yang mati.</p>
+          <form id="mk-form" class="stack">
+            <label>Kode <input name="kode" required placeholder="TI901" /></label>
+            <label>Nama <input name="nama" required placeholder="Cloud Computing" /></label>
+            <div class="row">
+              <label>SKS <input name="sks" type="number" min="1" max="6" value="3" required /></label>
+              <label>Semester <input name="semester" type="number" min="1" max="8" value="7" required /></label>
+            </div>
+            <label>Prodi <select name="prodi_id" id="mk-prodi"><option value="">Pilihan umum</option></select></label>
+            <button class="btn">Simpan (2PC)</button>
+          </form>
+          <div id="mk-result"></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ===================== KRS ===================== -->
+    <section class="page" id="page-krs" hidden>
+      <div class="grid two">
+        <div class="card">
+          <h2>Ambil Kelas</h2>
+          <p class="muted small">Menambah <code>kelas.terisi</code> di shard pemilik kelas dan menyisipkan baris KRS di shard pemilik mahasiswa secara atomik.</p>
+          <form id="krs-form" class="stack">
+            <div class="row">
+              <label>ID Mahasiswa <input name="mahasiswa_id" id="krs-mhs" type="number" min="1" value="7" required /></label>
+              <label>ID Kelas <input name="kelas_id" id="krs-kelas" type="number" min="1" value="123" required /></label>
+            </div>
+            <div class="routing" id="krs-routing"></div>
+            <details>
+              <summary>Simulasi kegagalan (opsional)</summary>
+              <label>Skenario
+                <select name="simulate">
+                  <option value="">Normal</option>
+                  <option value="fail_prepare">Peserta vote NO saat PREPARE</option>
+                  <option value="crash_after_prepare">Koordinator crash sebelum keputusan</option>
+                  <option value="crash_after_decision">Koordinator crash setelah keputusan COMMIT</option>
+                </select>
+              </label>
+              <label>Jeda sebelum fase 2 (ms) <input name="delay_commit_ms" type="number" min="0" max="30000" placeholder="0" /></label>
+            </details>
+            <div class="row">
+              <button class="btn">Ambil kelas</button>
+              <button class="btn danger" type="button" id="btn-drop">Drop kelas</button>
+            </div>
+          </form>
+          <p class="muted small">Contoh dengan 3 shard: mhs 7 (shard2) + kelas 123 (shard1) → 2PC · mhs 9 + kelas 126 (keduanya shard1) → 1PC · kelas 121 berkuota 1.</p>
+        </div>
+        <div class="card">
+          <h2>Hasil Transaksi</h2>
+          <div id="krs-result" class="empty">Belum ada transaksi.</div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ===================== MONITOR 2PC ===================== -->
+    <section class="page" id="page-monitor" hidden>
+      <div class="card">
+        <div class="card-head">
+          <h2>Transaksi Prepared (in-doubt) per Shard</h2>
+          <div class="inline">
+            <button class="btn ghost" id="btn-refresh-2pc">Muat ulang</button>
+            <button class="btn" id="btn-recover">Jalankan recovery</button>
+          </div>
+        </div>
+        <div id="prepared" class="grid shards"></div>
+        <div id="recover-result"></div>
+      </div>
+      <div class="card">
+        <div class="card-head">
+          <h2>Log Koordinator 2PC</h2>
+          <span class="badge">2pc-log.jsonl · 30 entri terakhir</span>
+        </div>
+        <table class="table">
+          <thead><tr><th>Waktu</th><th>TxID</th><th>Nama</th><th>Status</th><th>Detail</th></tr></thead>
+          <tbody id="log-body"></tbody>
+        </table>
+      </div>
+    </section>
+  </main>
+
+  <!-- Modal detail mahasiswa / tambah mahasiswa -->
+  <div class="modal" id="modal" hidden>
+    <div class="modal-box">
+      <button class="close" id="modal-close" aria-label="Tutup">×</button>
+      <div id="modal-content"></div>
+    </div>
+  </div>
+
+  <div id="toast" class="toast" hidden></div>
+  <script src="/app.js"></script>
+</body>
+</html>
